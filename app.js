@@ -1,11 +1,11 @@
-// Zebra ZS300 Temperature Monitor with SAP BTP Integration
+// Zebra ZS300 Temperature Monitor - Cloud API Integration
+// Based on Zebra Developer Guide P1131383-02EN
 
 class ZebraSensorApp {
     constructor() {
-        // Bluetooth properties
+        // Bluetooth properties (for direct mode)
         this.device = null;
         this.server = null;
-        this.service = null;
         this.characteristic = null;
         
         // State
@@ -14,19 +14,29 @@ class ZebraSensorApp {
         this.readingCount = 0;
         this.sentCount = 0;
         
+        // Connection mode: 'direct' or 'cloud'
+        this.connectionMode = 'direct';
+        
+        // Zebra Cloud API configuration
+        this.zebraClientKey = '';
+        this.zebraSensorSerial = '';
+        this.zebraTaskId = '';
+        this.zebraSensorId = '';
+        this.zebraAutoRefresh = false;
+        this.refreshInterval = null;
+        
+        // Zebra Cloud API endpoints
+        this.ZEBRA_API_BASE = 'https://api.zebra.com/v2';
+        this.ZEBRA_DATA_API_BASE = 'https://api.zebra.com/v2/data';
+        
         // SAP BTP configuration
         this.sapEndpoint = '';
         this.sapApiKey = '';
         this.autoSend = false;
         
-        // Standard Bluetooth Temperature Service UUID (if ZS300 uses standard)
-        // You may need to adjust these based on Zebra's actual implementation
-        this.TEMPERATURE_SERVICE_UUID = '00001809-0000-1000-8000-00805f9b34fb'; // Health Thermometer Service
-        this.TEMPERATURE_CHAR_UUID = '00002a1c-0000-1000-8000-00805f9b34fb'; // Temperature Measurement
-        
-        // Alternative: Generic service UUIDs (uncomment if needed)
-        // this.TEMPERATURE_SERVICE_UUID = '0000180a-0000-1000-8000-00805f9b34fb';
-        // this.TEMPERATURE_CHAR_UUID = '00002a00-0000-1000-8000-00805f9b34fb';
+        // Standard Bluetooth UUIDs (for direct mode)
+        this.BHTS_SERVICE_UUID = '00001809-0000-1000-8000-00805f9b34fb';
+        this.BHTS_CHAR_UUID = '00002a1c-0000-1000-8000-00805f9b34fb';
         
         this.init();
     }
@@ -36,6 +46,7 @@ class ZebraSensorApp {
         this.elements = {
             connectBtn: document.getElementById('connectBtn'),
             disconnectBtn: document.getElementById('disconnectBtn'),
+            refreshBtn: document.getElementById('refreshBtn'),
             statusText: document.getElementById('statusText'),
             statusDot: document.querySelector('.status-dot'),
             temperatureValue: document.getElementById('temperatureValue'),
@@ -50,23 +61,62 @@ class ZebraSensorApp {
             lastSent: document.getElementById('lastSent'),
             sentCount: document.getElementById('sentCount'),
             logContainer: document.getElementById('logContainer'),
-            clearLogBtn: document.getElementById('clearLogBtn')
+            clearLogBtn: document.getElementById('clearLogBtn'),
+            modeRadios: document.querySelectorAll('input[name="connectionMode"]'),
+            modeBadge: document.getElementById('modeBadge'),
+            zebraCloudConfig: document.getElementById('zebraCloudConfig'),
+            zebraClientKey: document.getElementById('zebraClientKey'),
+            zebraSensorSerial: document.getElementById('zebraSensorSerial'),
+            zebraTaskId: document.getElementById('zebraTaskId'),
+            zebraAutoRefresh: document.getElementById('zebraAutoRefresh'),
+            sensorInfo: document.getElementById('sensorInfo'),
+            sensorId: document.getElementById('sensorId'),
+            sensorSerial: document.getElementById('sensorSerial'),
+            batteryLevel: document.getElementById('batteryLevel'),
+            firmwareVersion: document.getElementById('firmwareVersion')
         };
         
-        // Check Web Bluetooth support
+        // Check Web Bluetooth support for direct mode
         if (!navigator.bluetooth) {
-            this.log('Web Bluetooth is not supported in this browser', 'error');
-            this.elements.connectBtn.disabled = true;
-            this.elements.connectBtn.textContent = 'Bluetooth Not Supported';
-            alert('Web Bluetooth is not supported in this browser. Please use Chrome on Android, Windows, macOS, or Chrome OS.');
-            return;
+            this.log('Web Bluetooth not supported (Direct mode unavailable)', 'error');
         }
         
         // Event listeners
         this.elements.connectBtn.addEventListener('click', () => this.connect());
         this.elements.disconnectBtn.addEventListener('click', () => this.disconnect());
+        this.elements.refreshBtn.addEventListener('click', () => this.refreshCloudData());
         this.elements.sendManualBtn.addEventListener('click', () => this.sendToSAP(true));
         this.elements.clearLogBtn.addEventListener('click', () => this.clearLog());
+        
+        // Mode selection listeners
+        this.elements.modeRadios.forEach(radio => {
+            radio.addEventListener('change', (e) => {
+                this.connectionMode = e.target.value;
+                this.updateModeUI();
+                this.log(`Mode: ${this.connectionMode === 'direct' ? 'Direct Bluetooth' : 'Zebra Cloud API'}`, 'info');
+            });
+        });
+        
+        // Zebra Cloud configuration listeners
+        this.elements.zebraClientKey.addEventListener('change', (e) => {
+            this.zebraClientKey = e.target.value.trim();
+            this.saveConfiguration();
+        });
+        
+        this.elements.zebraSensorSerial.addEventListener('change', (e) => {
+            this.zebraSensorSerial = e.target.value.trim();
+            this.saveConfiguration();
+        });
+        
+        this.elements.zebraTaskId.addEventListener('change', (e) => {
+            this.zebraTaskId = e.target.value.trim();
+            this.saveConfiguration();
+        });
+        
+        this.elements.zebraAutoRefresh.addEventListener('change', (e) => {
+            this.zebraAutoRefresh = e.target.checked;
+            this.saveConfiguration();
+        });
         
         // SAP configuration listeners
         this.elements.sapEndpoint.addEventListener('change', (e) => {
@@ -87,128 +137,240 @@ class ZebraSensorApp {
         this.loadConfiguration();
         
         this.log('Application initialized', 'info');
-        this.log('Click "Connect to Sensor" to begin', 'info');
+        this.log('Select mode and click Connect', 'info');
+    }
+    
+    updateModeUI() {
+        this.elements.modeBadge.textContent = this.connectionMode === 'direct' ? 
+            'Mode: Direct Bluetooth' : 'Mode: Zebra Cloud API';
+        
+        this.elements.zebraCloudConfig.style.display = this.connectionMode === 'cloud' ? 'block' : 'none';
+        this.elements.refreshBtn.style.display = this.connectionMode === 'cloud' ? 'inline-block' : 'none';
+        
+        this.saveConfiguration();
     }
     
     async connect() {
+        if (this.connectionMode === 'direct') {
+            await this.connectDirectBluetooth();
+        } else {
+            await this.connectZebraCloud();
+        }
+    }
+    
+    async connectDirectBluetooth() {
+        if (!navigator.bluetooth) {
+            this.log('Web Bluetooth not supported', 'error');
+            alert('Web Bluetooth not supported in this browser.');
+            return;
+        }
+        
         try {
             this.log('Requesting Bluetooth device...', 'info');
             this.updateStatus('connecting', 'Connecting...');
             this.elements.connectBtn.disabled = true;
             
-            // Request device with optional services
-            // Note: You may need to adjust the filters based on your specific ZS300 model
             this.device = await navigator.bluetooth.requestDevice({
                 filters: [
                     { namePrefix: 'ZS300' },
-                    { namePrefix: 'Zebra' }
+                    { namePrefix: 'Zebra' },
+                    { services: [this.BHTS_SERVICE_UUID] }
                 ],
-                optionalServices: [
-                    this.TEMPERATURE_SERVICE_UUID,
-                    '0000180a-0000-1000-8000-00805f9b34fb', // Device Information
-                    'battery_service'
-                ]
+                optionalServices: [this.BHTS_SERVICE_UUID, 'battery_service']
             });
             
-            this.log(`Selected device: ${this.device.name}`, 'success');
+            this.log(`Selected: ${this.device.name}`, 'success');
             
-            // Add disconnect listener
-            this.device.addEventListener('gattserverdisconnected', () => {
-                this.onDisconnected();
-            });
+            this.device.addEventListener('gattserverdisconnected', () => this.onDisconnected());
             
-            // Connect to GATT server
-            this.log('Connecting to GATT server...', 'info');
             this.server = await this.device.gatt.connect();
-            this.log('Connected to GATT server', 'success');
+            const service = await this.server.getPrimaryService(this.BHTS_SERVICE_UUID);
+            this.characteristic = await service.getCharacteristic(this.BHTS_CHAR_UUID);
             
-            // Get temperature service
-            this.log('Getting temperature service...', 'info');
-            this.service = await this.server.getPrimaryService(this.TEMPERATURE_SERVICE_UUID);
-            this.log('Temperature service found', 'success');
-            
-            // Get temperature characteristic
-            this.log('Getting temperature characteristic...', 'info');
-            this.characteristic = await this.service.getCharacteristic(this.TEMPERATURE_CHAR_UUID);
-            this.log('Temperature characteristic found', 'success');
-            
-            // Start notifications
             await this.characteristic.startNotifications();
-            this.characteristic.addEventListener('characteristicvaluechanged', (event) => {
-                this.handleTemperatureChange(event);
+            this.characteristic.addEventListener('characteristicvaluechanged', (e) => {
+                this.handleBHTSTemperatureChange(e);
             });
             
             this.isConnected = true;
-            this.updateStatus('connected', `Connected to ${this.device.name}`);
+            this.updateStatus('connected', `Connected: ${this.device.name}`);
             this.elements.connectBtn.disabled = true;
             this.elements.disconnectBtn.disabled = false;
             
-            this.log('Successfully connected and listening for temperature data', 'success');
+            this.log('Connected successfully', 'success');
             
         } catch (error) {
             this.log(`Connection failed: ${error.message}`, 'error');
-            this.updateStatus('disconnected', 'Disconnected');
+            this.updateStatus('disconnected', 'Not Connected');
             this.elements.connectBtn.disabled = false;
-            console.error('Connection error:', error);
         }
     }
     
-    async disconnect() {
-        if (this.device && this.device.gatt.connected) {
-            this.device.gatt.disconnect();
-            this.log('Disconnected from sensor', 'info');
+    async connectZebraCloud() {
+        try {
+            if (!this.zebraClientKey) {
+                alert('Please enter Zebra Client Key');
+                return;
+            }
+            
+            if (!this.zebraSensorSerial) {
+                alert('Please enter Sensor Serial Number');
+                return;
+            }
+            
+            this.log('Connecting to Zebra Cloud...', 'info');
+            this.updateStatus('connecting', 'Connecting...');
+            this.elements.connectBtn.disabled = true;
+            
+            const sensorData = await this.getZebraSensorInfo();
+            
+            if (sensorData) {
+                this.zebraSensorId = sensorData.id;
+                this.updateSensorInfo(sensorData);
+                await this.getLatestTemperature();
+                
+                this.isConnected = true;
+                this.updateStatus('connected', `Connected: ${this.zebraSensorSerial}`);
+                this.elements.connectBtn.disabled = true;
+                this.elements.disconnectBtn.disabled = false;
+                this.elements.sensorInfo.style.display = 'block';
+                
+                if (this.zebraAutoRefresh) {
+                    this.startAutoRefresh();
+                }
+                
+                this.log('Connected to Zebra Cloud', 'success');
+            }
+            
+        } catch (error) {
+            this.log(`Cloud connection failed: ${error.message}`, 'error');
+            this.updateStatus('disconnected', 'Not Connected');
+            this.elements.connectBtn.disabled = false;
         }
+    }
+    
+    async getZebraSensorInfo() {
+        const url = `${this.ZEBRA_API_BASE}/devices/environmental-sensors?text_filter=${this.zebraSensorSerial}&size=1`;
+        
+        const response = await fetch(url, {
+            method: 'GET',
+            headers: {
+                'apikey': this.zebraClientKey,
+                'Accept': 'application/json'
+            }
+        });
+        
+        if (!response.ok) {
+            throw new Error(`API Error: ${response.status}`);
+        }
+        
+        const data = await response.json();
+        
+        if (data.sensors && data.sensors.length > 0) {
+            return data.sensors[0];
+        } else {
+            throw new Error('Sensor not found. Ensure it is enrolled.');
+        }
+    }
+    
+    async getLatestTemperature() {
+        const sensorData = await this.getZebraSensorInfo();
+        
+        if (sensorData.unverified && sensorData.unverified.last_temperature !== null) {
+            const temp = sensorData.unverified.last_temperature;
+            
+            if (temp === 327.67) {
+                this.log('Sensor initializing...', 'info');
+                return;
+            }
+            
+            this.processTemperature(temp, 'Zebra Cloud');
+        }
+    }
+    
+    async refreshCloudData() {
+        if (!this.isConnected || this.connectionMode !== 'cloud') return;
+        
+        this.log('Refreshing...', 'info');
+        await this.getLatestTemperature();
+    }
+    
+    startAutoRefresh() {
+        if (this.refreshInterval) clearInterval(this.refreshInterval);
+        
+        this.refreshInterval = setInterval(() => {
+            this.refreshCloudData();
+        }, 30000);
+        
+        this.log('Auto-refresh: ON', 'info');
+    }
+    
+    stopAutoRefresh() {
+        if (this.refreshInterval) {
+            clearInterval(this.refreshInterval);
+            this.refreshInterval = null;
+        }
+    }
+    
+    updateSensorInfo(data) {
+        this.elements.sensorId.textContent = data.id || 'N/A';
+        this.elements.sensorSerial.textContent = data.serial_number || 'N/A';
+        this.elements.batteryLevel.textContent = data.battery_level || 'N/A';
+        this.elements.firmwareVersion.textContent = data.firmware_revision || 'N/A';
+    }
+    
+    disconnect() {
+        if (this.connectionMode === 'direct' && this.device && this.device.gatt.connected) {
+            this.device.gatt.disconnect();
+        } else {
+            this.stopAutoRefresh();
+        }
+        
         this.onDisconnected();
     }
     
     onDisconnected() {
+        this.stopAutoRefresh();
         this.isConnected = false;
         this.device = null;
-        this.server = null;
-        this.service = null;
-        this.characteristic = null;
-        
-        this.updateStatus('disconnected', 'Disconnected');
+        this.updateStatus('disconnected', 'Not Connected');
         this.elements.connectBtn.disabled = false;
         this.elements.disconnectBtn.disabled = true;
-        
-        this.log('Device disconnected', 'info');
+        this.elements.sensorInfo.style.display = 'none';
+        this.log('Disconnected', 'info');
     }
     
-    handleTemperatureChange(event) {
+    handleBHTSTemperatureChange(event) {
         const value = event.target.value;
-        
-        // Parse temperature data
-        // Standard Health Thermometer format: first byte is flags, next 4 bytes are temperature
         const flags = value.getUint8(0);
-        const temperatureUnit = flags & 0x01; // 0 = Celsius, 1 = Fahrenheit
+        const tempUnit = flags & 0x01;
         
-        let temperature;
-        if (temperatureUnit === 0) {
-            // Temperature in Celsius (IEEE-11073 32-bit float)
-            temperature = value.getFloat32(1, true);
-        } else {
-            // Temperature in Fahrenheit (convert to Celsius)
-            temperature = (value.getFloat32(1, true) - 32) * 5/9;
+        let temp = tempUnit === 0 ? 
+            value.getFloat32(1, true) : 
+            (value.getFloat32(1, true) - 32) * 5/9;
+        
+        this.processTemperature(temp, 'Direct Bluetooth');
+    }
+    
+    processTemperature(temperature, source) {
+        if (isNaN(temperature) || temperature < -50 || temperature > 100) {
+            this.log(`Invalid temp: ${temperature}°C`, 'error');
+            return;
         }
         
         this.currentTemperature = temperature;
         this.readingCount++;
-        
-        // Update display
         this.updateTemperatureDisplay(temperature);
         
-        // Auto-send to SAP if enabled
         if (this.autoSend && this.sapEndpoint) {
             this.sendToSAP(false);
         }
         
-        this.log(`Temperature reading: ${temperature.toFixed(2)}°C`, 'success');
+        this.log(`${source}: ${temperature.toFixed(2)}°C`, 'success');
     }
     
     updateTemperatureDisplay(celsius) {
         const fahrenheit = (celsius * 9/5) + 32;
-        
         this.elements.temperatureValue.textContent = celsius.toFixed(1);
         this.elements.temperatureFahrenheit.textContent = fahrenheit.toFixed(1);
         this.elements.lastUpdate.textContent = new Date().toLocaleTimeString();
@@ -216,37 +378,25 @@ class ZebraSensorApp {
     }
     
     async sendToSAP(manual = false) {
-        if (!this.sapEndpoint) {
-            this.log('SAP endpoint not configured', 'error');
-            return;
-        }
-        
-        if (this.currentTemperature === null) {
-            this.log('No temperature data to send', 'error');
+        if (!this.sapEndpoint || this.currentTemperature === null) {
+            this.log('Cannot send to SAP', 'error');
             return;
         }
         
         try {
             const data = {
-                deviceId: this.device ? this.device.id : 'unknown',
-                deviceName: this.device ? this.device.name : 'unknown',
+                deviceId: this.zebraSensorId || (this.device ? this.device.id : 'unknown'),
+                deviceName: this.zebraSensorSerial || (this.device ? this.device.name : 'unknown'),
                 temperature: this.currentTemperature,
                 unit: 'celsius',
                 timestamp: new Date().toISOString(),
-                readingCount: this.readingCount
+                readingCount: this.readingCount,
+                connectionMode: this.connectionMode,
+                source: this.connectionMode === 'cloud' ? 'Zebra Cloud' : 'Direct Bluetooth'
             };
             
-            const headers = {
-                'Content-Type': 'application/json'
-            };
-            
-            // Add API key if provided
-            if (this.sapApiKey) {
-                headers['Authorization'] = `Bearer ${this.sapApiKey}`;
-                // Alternative: headers['x-api-key'] = this.sapApiKey;
-            }
-            
-            this.log(`Sending data to SAP BTP...${manual ? ' (manual)' : ''}`, 'info');
+            const headers = { 'Content-Type': 'application/json' };
+            if (this.sapApiKey) headers['Authorization'] = `Bearer ${this.sapApiKey}`;
             
             const response = await fetch(this.sapEndpoint, {
                 method: 'POST',
@@ -258,15 +408,13 @@ class ZebraSensorApp {
                 this.sentCount++;
                 this.elements.sentCount.textContent = this.sentCount;
                 this.elements.lastSent.textContent = new Date().toLocaleTimeString();
-                this.log(`Data sent successfully to SAP BTP (${response.status})`, 'success');
+                this.log(`Sent to SAP (${response.status})`, 'success');
             } else {
-                const errorText = await response.text();
-                this.log(`SAP BTP error: ${response.status} - ${errorText}`, 'error');
+                this.log(`SAP error: ${response.status}`, 'error');
             }
             
         } catch (error) {
-            this.log(`Failed to send to SAP BTP: ${error.message}`, 'error');
-            console.error('SAP send error:', error);
+            this.log(`SAP send failed: ${error.message}`, 'error');
         }
     }
     
@@ -302,7 +450,6 @@ class ZebraSensorApp {
         
         this.elements.logContainer.insertBefore(entry, this.elements.logContainer.firstChild);
         
-        // Limit log entries to 50
         while (this.elements.logContainer.children.length > 50) {
             this.elements.logContainer.removeChild(this.elements.logContainer.lastChild);
         }
@@ -316,7 +463,12 @@ class ZebraSensorApp {
     saveConfiguration() {
         const config = {
             sapEndpoint: this.sapEndpoint,
-            autoSend: this.autoSend
+            autoSend: this.autoSend,
+            connectionMode: this.connectionMode,
+            zebraClientKey: this.zebraClientKey,
+            zebraSensorSerial: this.zebraSensorSerial,
+            zebraTaskId: this.zebraTaskId,
+            zebraAutoRefresh: this.zebraAutoRefresh
         };
         localStorage.setItem('zebraSensorConfig', JSON.stringify(config));
     }
@@ -328,24 +480,37 @@ class ZebraSensorApp {
                 const config = JSON.parse(saved);
                 this.sapEndpoint = config.sapEndpoint || '';
                 this.autoSend = config.autoSend || false;
+                this.connectionMode = config.connectionMode || 'direct';
+                this.zebraClientKey = config.zebraClientKey || '';
+                this.zebraSensorSerial = config.zebraSensorSerial || '';
+                this.zebraTaskId = config.zebraTaskId || '';
+                this.zebraAutoRefresh = config.zebraAutoRefresh || false;
                 
                 this.elements.sapEndpoint.value = this.sapEndpoint;
                 this.elements.autoSend.checked = this.autoSend;
                 
+                this.elements.modeRadios.forEach(radio => {
+                    if (radio.value === this.connectionMode) radio.checked = true;
+                });
+                
+                this.elements.zebraClientKey.value = this.zebraClientKey;
+                this.elements.zebraSensorSerial.value = this.zebraSensorSerial;
+                this.elements.zebraTaskId.value = this.zebraTaskId;
+                this.elements.zebraAutoRefresh.checked = this.zebraAutoRefresh;
+                
+                this.updateModeUI();
                 this.updateSAPStatus();
                 this.log('Configuration loaded', 'info');
             } catch (error) {
-                console.error('Failed to load configuration:', error);
+                console.error('Load config failed:', error);
             }
         }
     }
 }
 
-// Initialize the application when DOM is ready
+// Initialize
 if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {
-        new ZebraSensorApp();
-    });
+    document.addEventListener('DOMContentLoaded', () => new ZebraSensorApp());
 } else {
     new ZebraSensorApp();
 }

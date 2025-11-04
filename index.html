@@ -14,14 +14,61 @@
         </header>
 
         <div class="card">
+            <h2>Connection Mode</h2>
+            <div class="mode-selector">
+                <label class="radio-option">
+                    <input type="radio" name="connectionMode" value="direct" checked>
+                    <span>Direct Bluetooth (BHTS)</span>
+                </label>
+                <label class="radio-option">
+                    <input type="radio" name="connectionMode" value="cloud">
+                    <span>Zebra Cloud API (Production)</span>
+                </label>
+            </div>
+
+            <div id="zebraCloudConfig" class="zebra-config" style="display: none;">
+                <h3>Zebra Cloud API Configuration</h3>
+                <div class="form-group">
+                    <label for="zebraClientKey">Zebra Client Key (API Key):</label>
+                    <input type="password" id="zebraClientKey" class="input-field" placeholder="Your Zebra Developer Portal Client Key" required>
+                    <small>Get from <a href="https://developer.zebra.com/user/apps" target="_blank">developer.zebra.com/user/apps</a></small>
+                </div>
+                <div class="form-group">
+                    <label for="zebraSensorSerial">Sensor Serial Number:</label>
+                    <input type="text" id="zebraSensorSerial" class="input-field" placeholder="e.g., ZS300_DLJ215100951">
+                    <small>Found on the sensor label or QR code</small>
+                </div>
+                <div class="form-group">
+                    <label for="zebraTaskId">Task ID (Optional):</label>
+                    <input type="text" id="zebraTaskId" class="input-field" placeholder="Task ID from Zebra Cloud">
+                    <small>Leave blank to monitor all tasks for this sensor</small>
+                </div>
+                <div class="form-group">
+                    <label>
+                        <input type="checkbox" id="zebraAutoRefresh">
+                        Auto-refresh temperature every 30 seconds
+                    </label>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
             <h2>Sensor Connection</h2>
             <div class="status-section">
                 <div class="status-indicator" id="connectionStatus">
                     <span class="status-dot disconnected"></span>
-                    <span id="statusText">Disconnected</span>
+                    <span id="statusText">Not Connected</span>
                 </div>
-                <button id="connectBtn" class="btn btn-primary">Connect to Sensor</button>
+                <div class="connection-mode-badge" id="modeBadge">Mode: Direct Bluetooth</div>
+                <button id="connectBtn" class="btn btn-primary">Connect</button>
                 <button id="disconnectBtn" class="btn btn-secondary" disabled>Disconnect</button>
+                <button id="refreshBtn" class="btn btn-secondary" style="display: none;">Refresh Data</button>
+            </div>
+            <div id="sensorInfo" class="sensor-info" style="display: none;">
+                <p><strong>Sensor ID:</strong> <span id="sensorId">--</span></p>
+                <p><strong>Serial Number:</strong> <span id="sensorSerial">--</span></p>
+                <p><strong>Battery Level:</strong> <span id="batteryLevel">--</span>%</p>
+                <p><strong>Firmware:</strong> <span id="firmwareVersion">--</span></p>
             </div>
         </div>
 
